@@ -36,6 +36,9 @@
 int _hugearg = _HUGEARG_DEFAULT;
 int _keep_cwd_on_exec = 1;
 char *_hugearg_indirect;
+int _spawn_env_margin = 256;    /* 環境変数領域のデフォルト予備サイズ */
+
+#define MAX_ENV_MARGIN 65536
 
 /* File scope variables */
 static long nullenv[2] = {5, 0};
@@ -520,10 +523,29 @@ static int indirect_exec (char *base, char *cmdline,
     return 0;
 }
 
+/* search key=value in envp[] */
+static const char *find_env_value (char *const envp[], const char *key)
+{
+    size_t keylen = strlen (key);
+    char *const *ptr;
+
+    if (envp == 0)
+        return 0;
+
+    for (ptr = envp; *ptr; ptr++) {
+        if (strncmp (*ptr, key, keylen) == 0 && (*ptr)[keylen] == '=') {
+            return &(*ptr)[keylen + 1];
+        }
+    }
+    return 0;
+}
+
 /* File scope functios */
 static char *copy_environ (char *const envp[])
 {
     int envsize;
+    int margin = _spawn_env_margin;
+    const char *margin_str;
     char *dos_envbuf, *dos_envp, *q;
     char *const *ptr;
 
@@ -531,16 +553,33 @@ static char *copy_environ (char *const envp[])
     if (envp == 0)
 	envp = (char **) environ;
 
-    /* 環境エリアのトータルサイズを求める */
-    for (ptr = envp, envsize = 4 + 1; *ptr; ptr++)
-	envsize += strlen (*ptr) + 1;
+    /* 渡された envp から envmargin または ENVMARGIN を探す */
+    margin_str = find_env_value (envp, "envmargin");
+    if (margin_str == 0)
+        margin_str = find_env_value (envp, "ENVMARGIN");
+
+    if (margin_str != 0) {
+        char *endptr;
+        long val = strtol (margin_str, &endptr, 10);
+        /* 先頭から数値として解釈でき、かつ 0 以上であれば採用 */
+        if (endptr != margin_str && val >= 0) {
+            margin = (val > MAX_ENV_MARGIN) ? MAX_ENV_MARGIN : (int) val;
+        }
+    }
+
+    if (margin < 0)
+        margin = 0;
+
+        /* 環境エリアのトータルサイズを求める (ヘッダ4 + 終端1 + マージン) */
+    for (ptr = envp, envsize = 4 + 1 + margin; *ptr; ptr++)
+	    envsize += strlen (*ptr) + 1;
 
     /* 偶数バンダリに調整する */
     envsize = (envsize + 1) & ~1;
 
     /* コピー先の領域を確保する */
     if ((dos_envbuf = malloc (envsize)) == 0)
-	return 0;
+		return 0;
 
     /* 先頭にバイト数を設定 */
     *(unsigned long *) dos_envbuf = envsize;
@@ -746,8 +785,8 @@ printf("_spawn: ishupair = %d\n", ishupair);
 	}
 	else {
 
-	    /* 環境変数 HUGEARG を見る */
-	    hugearg = getenv ("HUGEARG");
+	    /* 環境変数 HUGEARG を見る (渡された envp を優先し、NULL なら environ を見る) */
+	    hugearg = (char *) find_env_value (envp ? envp : (char **) environ, "HUGEARG");
 
 	    /* _hugearg によって決定 */
 	    switch (_hugearg) {
