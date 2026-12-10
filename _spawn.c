@@ -24,7 +24,7 @@
 #include <sys/dos.h>
 #endif
 /* #include <sys/xglob.h> */
-/*#include <sys/xsignal.h> */
+/* #include <sys/xsignal.h> */
 /* #include <sys/xstart.h> */
 /* #include <sys/xunistd.h> */
 
@@ -251,6 +251,9 @@ char *_addlastsep (char *path)
 {
     char *p, *q;
 
+    if (*path == '\0')
+        return path;
+
     /* path を parse する */
     for (p = q = path; *p; p++) {
 
@@ -325,35 +328,89 @@ int _errcnv (int dos_error)
 	? 0 : _doserr_conv[-dos_error];
 }
 
+/* search key=value in envp[] */
+static const char *find_env_value (char *const envp[], const char *key)
+{
+    size_t keylen = strlen (key);
+    char *const *ptr;
+
+    if (envp == 0)
+        return 0;
+
+    for (ptr = envp; *ptr; ptr++) {
+        if (strncmp (*ptr, key, keylen) == 0 && (*ptr)[keylen] == '=') {
+            return &(*ptr)[keylen + 1];
+        }
+    }
+    return 0;
+}
+
 /* File scope functios */
-static int indirect_create (char *arg, char *buffer)
+/* 一時ディレクトリを TMPDIR -> TEMP -> TMP の順で取得する */
+static const char *get_temp_dir (char *const envp[])
+{
+    static const char *const keys[] = {
+        "TMPDIR", "tmpdir",
+        "TEMP",   "temp",
+        "TMP",    "tmp",
+        0
+    };
+    const char *const *k;
+    const char *val;
+    char *const *target_env = envp ? envp : (char **) environ;
+
+    for (k = keys; *k; k++) {
+        val = find_env_value (target_env, *k);
+        if (val != 0 && *val != '\0') {
+            return val;
+        }
+    }
+    return 0;
+}
+
+#if 0
+static int indirect_create (char *arg, char *buffer, char *const envp[])
 {
     int fd;
-    char *dir;
+    const char *dir;
     char *iname;
 
     /* テンプレート文字列作成 */
-    if ((dir = getenv ("temp")) == 0) {
-	strcpy (buffer, "#exeXXXXXX");
+    if ((dir = get_temp_dir (envp)) == 0) {
+        strcpy (buffer, "#eXXXXXX");
     }
     else {
-	_addlastsep (strcpy (buffer, dir));
-	_tobslash (strcat (buffer, "#exeXXXXXX"));
+        /* バッファオーバーフロー防止 */
+        if (strlen (dir) + 1 + 8 >= PATH_MAX) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        _addlastsep (strcpy (buffer, dir));
+        _tobslash (strcat (buffer, "#eXXXXXX"));
     }
 
+#if 0
+printf("indirect_create: buffer= %d\n", buffer);
+#endif
+
     /* インダイレクトファイル名を作成 */
-    if ((int) (iname = mktemp (buffer)) < 0)
-	return -1;
+    iname = mktemp (buffer);
+    if (iname == 0 || *iname == '\0')
+        return -1;
+
+#if 0
+printf("indirect_create: iname= %d\n", buffer);
+#endif
 
     /* インダイレクトファイルを作成 */
     if ((fd = open (iname, O_WRONLY | O_TRUNC | O_CREAT, 0666)) < 0)
-	return -1;
+        return -1;
 
     /* 内容を書き込む */
     if (write (fd, arg, strlen (arg)) < 0) {
-	close (fd);
-	unlink (iname);
-	return -1;
+        close (fd);
+        unlink (iname);
+        return -1;
     }
 
     /* ファイルをクローズして終わり */
@@ -362,6 +419,44 @@ static int indirect_create (char *arg, char *buffer)
     /* 成功 */
     return 0;
 }
+#else
+static int indirect_create (char *arg, char *buffer, char *const envp[])
+{
+    int fd;
+    const char *dir;
+
+    /* テンプレート文字列作成 (Human68kの8.3形式を意識して8文字に収める) */
+    if ((dir = get_temp_dir (envp)) == 0) {
+        strcpy (buffer, "#eXXXXXX");
+    }
+    else {
+        /* バッファオーバーフロー防止のため長さチェックを入れるとより安全 */
+        if (strlen (dir) + 1 + 8 >= PATH_MAX) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        _addlastsep (strcpy (buffer, dir));
+        _tobslash (strcat (buffer, "#eXXXXXX"));
+    }
+
+    /* インダイレクトファイル名を作成し、同時にオープンする */
+    if ((fd = mkstemp (buffer)) < 0)
+        return -1;
+
+    /* 内容を書き込む */
+    if (write (fd, arg, strlen (arg)) < 0) {
+        close (fd);
+        unlink (buffer);
+        return -1;
+    }
+
+    /* ファイルをクローズして終わり */
+    close (fd);
+
+    /* 成功 */
+    return 0;
+}
+#endif
 
 /* Macros */
 #define PUT(c)		\
@@ -484,15 +579,16 @@ int _enhupair (const char *argv0,
 
 /* File scope functions */
 static int indirect_exec (char *base, char *cmdline,
-			  struct _dregs *regptr, const char *argv0)
+			  struct _dregs *regptr, const char *argv0,
+			  char *const envp[])
 {
     int rc;
     char iname[PATH_MAX + 1];
 
     /* インダイレクトファイルを作成する */
-    if (indirect_create (cmdline + 1, iname) < 0) {
+    if (indirect_create (cmdline + 1, iname, envp) < 0) {
 	_noexec_return (regptr);
-	errno = EINVAL;
+	/* errno = EINVAL; */	/* _indirect_create()のエラーコードを活かす */
 	return -1;
     }
 
@@ -520,23 +616,6 @@ static int indirect_exec (char *base, char *cmdline,
     }
 
     /* 成功 */
-    return 0;
-}
-
-/* search key=value in envp[] */
-static const char *find_env_value (char *const envp[], const char *key)
-{
-    size_t keylen = strlen (key);
-    char *const *ptr;
-
-    if (envp == 0)
-        return 0;
-
-    for (ptr = envp; *ptr; ptr++) {
-        if (strncmp (*ptr, key, keylen) == 0 && (*ptr)[keylen] == '=') {
-            return &(*ptr)[keylen + 1];
-        }
-    }
     return 0;
 }
 
@@ -814,7 +893,7 @@ printf("_spawn: ishupair = %d\n", ishupair);
 		}
 
 		/* インダイレクト実行 */
-		rc = indirect_exec (_hugearg_indirect, cmdline + 8, &regs, argv0);
+		rc = indirect_exec (_hugearg_indirect, cmdline + 8, &regs, argv0, envp);
 
 		/* 次の処理へ */
 		break;
@@ -837,7 +916,7 @@ printf("_spawn: ishupair = %d\n", ishupair);
 		indstr = hugearg[8] ? &hugearg[9] : "-+-+-";
 
 		/* インダイレクト実行 */
-		rc = indirect_exec (indstr, cmdline + 8, &regs, argv0);
+		rc = indirect_exec (indstr, cmdline + 8, &regs, argv0, envp);
 
 		/* 次の処理へ */
 		break;
