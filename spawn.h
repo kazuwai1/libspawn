@@ -32,12 +32,12 @@
 #define execvpe  execve  /* for compatibility */
 #define spawnvpe spawnve /* for compatibility */
 
+/* External variables */
 extern char **environ;
-extern char *_hugearg_indirect;
-extern int _fmode;
 extern int _hugearg;
 extern int _keep_cwd_on_exec;
-extern mode_t _umask;
+extern char *_hugearg_indirect;
+extern int _spawn_env_margin;
 
 #if 0
 extern int execl (const char *, ... );
@@ -47,6 +47,7 @@ extern int execv (const char *, char *const[]);
 extern int execve (const char *, char *const[], char *const[]);
 extern int execvp (const char *, char *const[]);
 #endif
+
 extern int spawnl (int, const char *, ... );
 extern int spawnle (int, const char *, ... /* , char *const[] */);
 extern int spawnlp (int, const char *, ... );
